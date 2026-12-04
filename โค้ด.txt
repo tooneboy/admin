@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ระบบแจ้งซ่อม (Firebase)</title>
+  <style>
+    body { font-family: Tahoma, sans-serif; padding: 20px; background-color: #f8f9fa; margin: 0; }
+    .container { max-width: 800px; margin: auto; background: white; padding: 20px; border-radius: 8px; box-shadow: 0 0 10px rgba(0,0,0,0.1); }
+    h2 { margin-top: 0; color: #333; }
+    input, select, button { padding: 10px; margin: 5px 0; width: 100%; box-sizing: border-box; border: 1px solid #ccc; border-radius: 4px; font-family: inherit; }
+    button { background-color: #0d6efd; color: white; border: none; cursor: pointer; font-weight: bold; margin-top: 10px; }
+    button:hover { background-color: #0b5ed7; }
+    table { width: 100%; border-collapse: collapse; margin-top: 20px; }
+    th, td { border: 1px solid #ddd; padding: 10px; text-align: left; }
+    th { background-color: #f2f2f2; }
+    .status-pending { color: #d97706; font-weight: bold; }
+    .status-progress { color: #0d6efd; font-weight: bold; }
+    .status-done { color: #198754; font-weight: bold; }
+    .action-select { padding: 6px; width: auto; margin: 0; }
+    .btn-delete { background-color: #dc3545; padding: 6px 10px; width: auto; margin: 0 0 0 5px; font-size: 12px; }
+    .btn-delete:hover { background-color: #bb2d3b; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h2>ระบบแจ้งซ่อม (Firebase)</h2>
+
+    <form id="repairForm">
+      <label for="reporter">ชื่อผู้แจ้ง</label>
+      <input type="text" id="reporter" placeholder="กรอกชื่อ-นามสกุล หรือรหัสประจำตัว" required>
+
+      <label for="location">สถานที่ / แผนก / ห้อง</label>
+      <input type="text" id="location" placeholder="เช่น ห้องปฏิบัติการคอมพิวเตอร์ 1" required>
+
+      <label for="category">หมวดหมู่อุปกรณ์</label>
+      <select id="category" required>
+        <option value="">-- เลือกหมวดหมู่ --</option>
+        <option value="คอมพิวเตอร์ / โน้ตบุ๊ก">คอมพิวเตอร์ / โน้ตบุ๊ก</option>
+        <option value="เครื่องพิมพ์ / สแกนเนอร์">เครื่องพิมพ์ / สแกนเนอร์</option>
+        <option value="ระบบเครือข่าย / อินเทอร์เน็ต">ระบบเครือข่าย / อินเทอร์เน็ต</option>
+        <option value="โสตทัศนูปกรณ์ / โปรเจกเตอร์">โสตทัศนูปกรณ์ / โปรเจกเตอร์</option>
+        <option value="อื่นๆ">อื่นๆ</option>
+      </select>
+
+      <label for="detail">รายละเอียดอาการเสีย</label>
+      <input type="text" id="detail" placeholder="ระบุอาการเบื้องต้น" required>
+
+      <button type="submit" id="submitBtn">ส่งแจ้งซ่อม</button>
+    </form>
+
+    <table>
+      <thead>
+        <tr>
+          <th>วันที่/เวลา</th>
+          <th>ผู้แจ้ง</th>
+          <th>สถานที่</th>
+          <th>หมวดหมู่</th>
+          <th>รายละเอียด</th>
+          <th>สถานะ</th>
+          <th>จัดการ</th>
+        </tr>
+      </thead>
+      <tbody id="repairTableBody">
+        <tr>
+          <td colspan="7" style="text-align: center;">กำลังโหลดข้อมูล...</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import {
+      getFirestore, collection, addDoc, onSnapshot,
+      updateDoc, deleteDoc, doc, serverTimestamp, query, orderBy
+    } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    // แทนที่ค่าด้านล่างด้วย Firebase Config ของโปรเจกต์คุณ
+    const firebaseConfig = {
+      apiKey: "YOUR_API_KEY",
+      authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
+      projectId: "YOUR_PROJECT_ID",
+      storageBucket: "YOUR_PROJECT_ID.firebasestorage.app",
+      messagingSenderId: "YOUR_SENDER_ID",
+      appId: "YOUR_APP_ID"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const db = getFirestore(app);
+    const repairsCol = collection(db, "repairs");
+
+    const form = document.getElementById("repairForm");
+    const submitBtn = document.getElementById("submitBtn");
+    const tableBody = document.getElementById("repairTableBody");
+
+    function escapeHTML(str = "") {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function getStatusClass(status) {
+      if (status === "กำลังดำเนินการ") return "status-progress";
+      if (status === "เสร็จสิ้น") return "status-done";
+      return "status-pending";
+    }
+
+    // บันทึกข้อมูลแจ้งซ่อม
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      submitBtn.disabled = true;
+      submitBtn.textContent = "กำลังบันทึก...";
+
+      try {
+        await addDoc(repairsCol, {
+          reporter: document.getElementById("reporter").value.trim(),
+          location: document.getElementById("location").value.trim(),
+          category: document.getElementById("category").value,
+          detail: document.getElementById("detail").value.trim(),
+          status: "รอดำเนินการ",
+          createdAt: serverTimestamp()
+        });
+        form.reset();
+      } catch (err) {
+        console.error(err);
+        alert("เกิดข้อผิดพลาดในการบันทึกข้อมูล: " + err.message);
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "ส่งแจ้งซ่อม";
+      }
+    });
+
+    // ดึงข้อมูลแบบ Real-time
+    const q = query(repairsCol, orderBy("createdAt", "desc"));
+    onSnapshot(q, (snapshot) => {
+      if (snapshot.empty) {
+        tableBody.innerHTML = `<tr><td colspan="7" style="text-align: center;">ยังไม่มีรายการแจ้งซ่อม</td></tr>`;
+        return;
+      }
+
+      tableBody.innerHTML = "";
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data();
+        const id = docSnap.id;
+        const dateText = data.createdAt?.toDate
+          ? data.createdAt.toDate().toLocaleString("th-TH")
+          : "เพิ่งบันทึก";
+
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>${escapeHTML(dateText)}</td>
+          <td>${escapeHTML(data.reporter)}</td>
+          <td>${escapeHTML(data.location)}</td>
+          <td>${escapeHTML(data.category)}</td>
+          <td>${escapeHTML(data.detail)}</td>
+          <td class="${getStatusClass(data.status)}">${escapeHTML(data.status)}</td>
+          <td>
+            <select class="action-select" data-id="${id}">
+              <option value="รอดำเนินการ" ${data.status === "รอดำเนินการ" ? "selected" : ""}>รอดำเนินการ</option>
+              <option value="กำลังดำเนินการ" ${data.status === "กำลังดำเนินการ" ? "selected" : ""}>กำลังดำเนินการ</option>
+              <option value="เสร็จสิ้น" ${data.status === "เสร็จสิ้น" ? "selected" : ""}>เสร็จสิ้น</option>
+            </select>
+            <button type="button" class="btn-delete" data-id="${id}">ลบ</button>
+          </td>
+        `;
+        tableBody.appendChild(tr);
+      });
+    }, (err) => {
+      console.error(err);
+      tableBody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: red;">โหลดข้อมูลไม่สำเร็จ: ${escapeHTML(err.message)}</td></tr>`;
+    });
+
+    // เปลี่ยนสถานะหรือลบรายการ
+    tableBody.addEventListener("change", async (e) => {
+      if (!e.target.classList.contains("action-select")) return;
+      const id = e.target.dataset.id;
+      await updateDoc(doc(db, "repairs", id), { status: e.target.value });
+    });
+
+    tableBody.addEventListener("click", async (e) => {
+      if (!e.target.classList.contains("btn-delete")) return;
+      if (!confirm("ยืนยันการลบรายการแจ้งซ่อมนี้?")) return;
+      const id = e.target.dataset.id;
+      await deleteDoc(doc(db, "repairs", id));
+    });
+  </script>
+</body>
+</html>
